@@ -108,7 +108,7 @@ svg.chart{width:100%;display:block}
     </div>
     <button id="quit" style="width:100%;background:#ffffff20;color:#fff">End session early</button>
     <details class="log"><summary>Voice log (for troubleshooting)</summary><pre id="vlog"></pre></details>
-    <p class="ver">Version 3</p>
+    <p class="ver">Version 4</p>
   </section>
 
   <section id="results" hidden>
@@ -377,7 +377,7 @@ const interpret = t => {
   if (/\b(undo|scratch|delete|wrong|go back)\b/.test(t)) return {kind: 'undo'};
   if (/\b(end|stop|finish)\b/.test(t) && !/\d|ty|teen/.test(t)) return {kind: 'end'};
   const n = parseNum(t);
-  return n != null && n > 0 && n <= 150 ? {kind: 'num', n} : null;
+  return n != null && n >= 10 && n <= 150 ? {kind: 'num', n} : null; // under 10 is a half-heard number
 };
 const act = a => {
   vlog('action: ' + (a.kind === 'num' ? a.n : a.kind));
@@ -392,55 +392,70 @@ const listen = () => {
   const my = gen;
   const r = new SR(); rec = r;
   r.lang = 'en-US'; r.continuous = false; r.interimResults = true; r.maxAlternatives = 1;
-  let started = false, used = false, pending = null, blocked = false;
-  const fire = a => { if (used) return; used = true; clearTimeout(settle); act(a); };
-  mode = 'starting'; setMic(); vlog('mic starting');
-  r.onstart = () => { if (rec !== r) return; started = true; fails = 0; mode = 'listening'; setMic(); vlog('listening'); };
-  r.onresult = e => {
-    if (rec !== r || used) return;
-    const t = Array.from(e.results, x => x[0].transcript).join(' ').trim();
-    const fin = e.results[e.results.length - 1].isFinal;
-    vlog('heard "' + t + '"' + (fin ? ' (final)' : ''));
-    $('heard').textContent = `Heard: “${t}”`;
-    const a = interpret(t.toLowerCase());
-    clearTimeout(settle); pending = a;
-    if (!a) return;
-    if (a.kind === 'num') { S.entry = String(a.n); drawEntry(); }
-    // act when the phone says the phrase is final, or once it stops changing for a moment
-    if (fin) fire(a); else settle = setTimeout(() => { if (rec === r) fire(a); }, 1100);
-  };
-  r.onerror = e => {
-    if (rec !== r) return;
-    vlog('mic error: ' + e.error);
-    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') blocked = true;
-  };
-  r.onend = () => {
-    if (rec !== r) return;
-    rec = null; clearTimeout(settle);
-    vlog('mic ended');
-    if (!used && pending) { // number heard but the mic closed before it settled
-      const a = pending;
-      setTimeout(() => { if (my === gen) fire(a); }, 350); // let iOS hand audio back before speaking
+  let started = false, ended = false, done = false, finishing = false, blocked = false;
+  let pending = null, last = Date.now(), dog = null;
+
+  // The one place a listening turn ends: use what was heard, or listen again.
+  const complete = why => {
+    if (done) return; done = true;
+    clearInterval(dog); clearTimeout(settle);
+    if (rec !== r) return;            // another turn already took over the mic
+    rec = null;
+    if (!ended) { r.onresult = r.onerror = r.onstart = r.onend = null; try { r.abort(); } catch (e) {} }
+    const a = pending;
+    if (a) {
+      vlog('using: ' + (a.kind === 'num' ? a.n : a.kind) + (why ? ' (' + why + ')' : ''));
+      setTimeout(() => { if (my === gen) act(a); }, 350); // let iOS hand audio back before speaking
       return;
     }
-    if (used) return;
+    if (my !== gen || !wantListen) return;
     if (!started || blocked) fails++;
     if (blocked || fails >= 3) {
       mode = 'tap'; setMic();
       $('heard').textContent = blocked ? 'Microphone not allowed. Tap the green button, and set Microphone to Allow in Safari’s aA › Website Settings.' : 'Mic stopped. Tap the green button to keep listening.';
       return;
     }
-    // nothing said yet (you were walking up / swinging): keep listening
-    setTimeout(() => { if (my === gen && !rec && wantListen) listen(); }, 300);
+    // nothing usable yet (walking up, swinging, or the mic went deaf): listen again
+    setTimeout(() => { if (my === gen && !rec && wantListen) listen(); }, 400);
   };
-  try { r.start(); } catch (e) { vlog('mic start failed: ' + e.message); rec = null; fails++; mode = 'tap'; setMic(); return; }
-  setTimeout(() => {
-    if (rec !== r || started) return;
-    vlog('mic did not start');
-    const end = r.onend;
-    try { r.abort(); } catch (e) {}
-    setTimeout(() => { if (rec === r) end(); }, 500);
-  }, 3000);
+  // You've stopped talking: ask iOS to finish the phrase (gives a final result), rather than cutting it off.
+  const wrapUp = () => {
+    if (finishing || done) return; finishing = true;
+    try { r.stop(); } catch (e) {}
+    setTimeout(() => complete('no final'), 1500);
+  };
+
+  mode = 'starting'; setMic(); vlog('mic starting');
+  r.onstart = () => { if (done) return; started = true; last = Date.now(); fails = 0; mode = 'listening'; setMic(); vlog('listening'); };
+  r.onspeechstart = () => { last = Date.now(); };
+  r.onresult = e => {
+    if (done) return;
+    last = Date.now();
+    const t = Array.from(e.results, x => x[0].transcript).join(' ').trim();
+    const fin = e.results[e.results.length - 1].isFinal;
+    vlog('heard "' + t + '"' + (fin ? ' (final)' : ''));
+    $('heard').textContent = `Heard: “${t}”`;
+    const a = interpret(t.toLowerCase());
+    pending = a;
+    clearTimeout(settle);
+    if (a && a.kind === 'num') { S.entry = String(a.n); drawEntry(); }
+    if (fin) { complete(); return; }
+    if (a) settle = setTimeout(wrapUp, 1300);
+  };
+  r.onerror = e => {
+    if (done) return;
+    vlog('mic error: ' + e.error);
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') blocked = true;
+  };
+  r.onend = () => { if (done) return; ended = true; vlog('mic ended'); complete(); };
+
+  try { r.start(); } catch (e) { vlog('mic start failed: ' + e.message); complete(); return; }
+  dog = setInterval(() => {
+    if (done) { clearInterval(dog); return; }
+    if (!started && Date.now() - last > 3000) { vlog('mic did not start'); complete(); return; }
+    // iPhone sometimes says it's listening but never hears anything: start a fresh mic
+    if (started && !finishing && Date.now() - last > 6000) { vlog('mic heard nothing for 6s, restarting it'); pending = null; complete(); }
+  }, 500);
 };
 
 const micClick = () => {
