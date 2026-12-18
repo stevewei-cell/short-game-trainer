@@ -84,7 +84,8 @@ svg.chart{width:100%;display:block}
       <label class="toggle" id="handsRow"><input id="hands" type="checkbox" checked> Listen for my distance (hands-free)</label>
       <p class="note" id="handsNote">After each target, just say the distance you hit, like “forty two”. You can also say “repeat”, “undo” or “end session”. Allow the microphone when Safari asks.</p>
     </div>
-    <button class="go" id="start">Start session</button>
+    <button class="go" id="start">Start new session</button>
+    <button id="resume" hidden style="width:100%;margin-top:10px;background:#ffffff20;color:#fff">Resume unfinished session</button>
   </section>
 
   <section id="play" hidden>
@@ -108,7 +109,7 @@ svg.chart{width:100%;display:block}
     </div>
     <button id="quit" style="width:100%;background:#ffffff20;color:#fff">End session early</button>
     <details class="log"><summary>Voice log (for troubleshooting)</summary><pre id="vlog"></pre></details>
-    <p class="ver">Version 4</p>
+    <p class="ver">Version 5</p>
   </section>
 
   <section id="results" hidden>
@@ -198,12 +199,14 @@ const persist = () => { try { localStorage.setItem('sgt-live', JSON.stringify(S)
 // ---------- actions ----------
 const start = () => {
   const n = parseInt($('balls').value, 10);
-  S = {phase:'play', total: n >= 10 ? n : 20, ball:1, target:rand(), entry:'', shots:[]};
+  S = {phase:'play', total: n >= 10 ? n : 20, ball:1, target:rand(), entry:'', shots:[]}; // brand-new: no shots carried over
+  saved = null; $('resume').hidden = true;
   $('balls').value = S.total;
   $('heard').textContent = '';
   show(); persist();
   wantListen = !!SR && $('hands').checked;
-  vlog('session start, hands-free ' + (wantListen ? 'on' : 'off'));
+  if (wantListen) $('voice').checked = true; // hands-free needs speech between mic sessions on iPhone
+  vlog('session start v5, hands-free ' + (wantListen ? 'on' : 'off') + ' | ' + navigator.userAgent.replace(/^Mozilla\/5.0 /, ''));
   wakeLock();
   say(`Starting session. ${S.total} balls. Hit ${S.target} yards.`);
 };
@@ -222,7 +225,7 @@ const record = () => {
   if (S.ball < S.total) {
     S.ball++; S.target = nextTarget(); S.entry = '';
     show(); persist();
-    say(`${fb} Next shot, ${S.ball} of ${S.total}. Hit ${S.target} yards.`);
+    say(`${fb} Next, ${S.target}.`);
   } else finish();
 };
 const undo = () => {
@@ -289,8 +292,10 @@ const drawChart = () => {
 const ro = new ResizeObserver(drawChart); ro.observe($('chart'));
 
 // ---------- voice: strict turn-taking ----------
-// iPhone can't reliably talk and listen at the same time, so every turn goes:
-// mic off -> wait -> speak -> wait -> mic on (a fresh recognizer each time). They never overlap.
+// iOS 27 bug (WebKit 321436): once a mic session is cut with stop()/abort(), later sessions hear
+// nothing until Safari is closed. What works: speak before every mic session, start the mic right
+// after the speech ends, and let every session END BY ITSELF. So every turn goes:
+// speak -> new mic (non-continuous) -> it closes on its own after you talk -> act -> speak ...
 // `gen` numbers each turn; callbacks from an older turn see a different gen and do nothing.
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let wantListen = false, rec = null, mode = 'idle', gen = 0, fails = 0, settle = null, curU = null;
@@ -298,7 +303,7 @@ const keep = []; // iOS drops utterances that get garbage-collected mid-speech
 const logs = [];
 const vlog = m => {
   logs.push(new Date().toTimeString().slice(0, 8) + '  ' + m);
-  if (logs.length > 60) logs.shift();
+  if (logs.length > 120) logs.shift();
   $('vlog').textContent = logs.slice().reverse().join('\n');
 };
 const setMic = () => {
@@ -313,16 +318,19 @@ const setMic = () => {
     wantListen ? 'Waiting…' : 'Tap to start listening';
 };
 
-const stopMic = cb => {
+const stopMic = (cb, hard) => {
   clearTimeout(settle);
   const r = rec; rec = null;
   if (!r) { cb(); return; }
   let done = false;
-  const fin = () => { if (done) return; done = true; vlog('mic off'); setTimeout(cb, 350); };
+  const fin = why => { if (done) return; done = true; vlog('mic off (' + why + ')'); setTimeout(cb, 300); };
   r.onresult = r.onerror = r.onstart = null;
-  r.onend = fin;
-  try { r.abort(); } catch (e) {}
-  setTimeout(fin, 1000); // in case iOS never reports the end
+  r.onend = () => fin('closed by itself');
+  const cut = why => { if (done) return; vlog('mic CUT (' + why + ') - iOS may stay deaf until Safari is closed'); try { r.stop(); } catch (e) {} setTimeout(() => fin('no end event'), 1500); };
+  if (hard) { cut('you tapped stop'); return; }
+  // e.g. a shot typed on the keypad while the mic was open: don't cut it, wait for it to close
+  vlog('waiting for mic to close by itself');
+  setTimeout(() => cut('still open after 8s'), 8000);
 };
 
 const say = text => {
@@ -338,7 +346,7 @@ const speakNow = (text, my) => {
     if (my !== gen) return;
     vlog('spoke' + (why ? ' (' + why + ')' : ''));
     mode = 'idle'; setMic();
-    setTimeout(() => { if (my === gen) listen(); }, 400);
+    listen(); // straight after the speech ends: this is what keeps the iOS mic working
   };
   const sy = window.speechSynthesis;
   if (!$('voice').checked || !sy) { after('voice off'); return; }
@@ -347,7 +355,8 @@ const speakNow = (text, my) => {
     if (finished || my !== gen) return;
     tries++;
     if (curU) curU.dead = true;
-    if (sy.speaking || sy.pending) sy.cancel();
+    const busy = sy.speaking || sy.pending;
+    if (busy) sy.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.rate = 0.95; u.lang = 'en-US';
     curU = u; keep.push(u); if (keep.length > 8) keep.shift();
@@ -359,13 +368,14 @@ const speakNow = (text, my) => {
       vlog('speech error: ' + e.error);
       if (!started && tries < 3) setTimeout(go, 300); else after('error');
     };
-    try { sy.resume(); sy.speak(u); } catch (e) { after('speak threw'); return; }
+    const fire = () => { if (u.dead || finished) return; try { sy.resume(); sy.speak(u); } catch (e) { after('speak threw'); } };
+    busy ? setTimeout(fire, 300) : fire(); // speaking right after cancel() is unreliable in WebKit
     // iOS sometimes silently skips an utterance: if it hasn't started, try again
     setTimeout(() => {
       if (u.dead || started || finished) return;
       vlog('speech did not start');
       if (tries < 3) go(); else after('never started');
-    }, 1500);
+    }, 4000); // iOS can take 2+ s to start speaking
   };
   go();
   setTimeout(() => { if (!finished) after('timeout'); }, 5000 + text.length * 120);
@@ -387,86 +397,90 @@ const act = a => {
   else finish();
 };
 
+let empties = 0;
 const listen = () => {
   if (!SR || !wantListen || S.phase !== 'play' || rec) { if (!rec) { mode = 'idle'; setMic(); } return; }
-  const my = gen;
+  const my = gen, t0 = Date.now();
   const r = new SR(); rec = r;
   r.lang = 'en-US'; r.continuous = false; r.interimResults = true; r.maxAlternatives = 1;
-  let started = false, ended = false, done = false, finishing = false, blocked = false;
-  let pending = null, last = Date.now(), dog = null;
+  let started = false, done = false, blocked = false, cut = false, pending = null, nRes = 0, lastRes = 0, dog = null;
+  const at = () => ' +' + ((Date.now() - t0) / 1000).toFixed(1) + 's';
 
-  // The one place a listening turn ends: use what was heard, or listen again.
+  // The one place a listening turn ends.
   const complete = why => {
     if (done) return; done = true;
-    clearInterval(dog); clearTimeout(settle);
-    if (rec !== r) return;            // another turn already took over the mic
+    clearInterval(dog);
+    if (rec !== r) return;            // stopMic already took this mic over; leave its handlers alone
+    r.onresult = r.onerror = r.onstart = r.onend = null;
     rec = null;
-    if (!ended) { r.onresult = r.onerror = r.onstart = r.onend = null; try { r.abort(); } catch (e) {} }
     const a = pending;
     if (a) {
+      empties = 0;
       vlog('using: ' + (a.kind === 'num' ? a.n : a.kind) + (why ? ' (' + why + ')' : ''));
-      setTimeout(() => { if (my === gen) act(a); }, 350); // let iOS hand audio back before speaking
+      setTimeout(() => { if (my === gen) act(a); }, 300);
       return;
     }
     if (my !== gen || !wantListen) return;
     if (!started || blocked) fails++;
-    if (blocked || fails >= 3) {
+    if (blocked || fails >= 3 || ++empties >= 20 || why === 'deaf') {
       mode = 'tap'; setMic();
-      $('heard').textContent = blocked ? 'Microphone not allowed. Tap the green button, and set Microphone to Allow in Safari’s aA › Website Settings.' : 'Mic stopped. Tap the green button to keep listening.';
+      $('heard').textContent = blocked ? 'Microphone not allowed. Set Microphone to Allow in Safari’s aA › Website Settings, then tap the green button.'
+        : why === 'deaf' ? 'The iPhone mic went deaf (an iOS bug). Swipe Safari closed, reopen it and tap Resume, or use the keypad.'
+        : 'Mic stopped. Tap the green button to keep listening.';
       return;
     }
-    // nothing usable yet (walking up, swinging, or the mic went deaf): listen again
-    setTimeout(() => { if (my === gen && !rec && wantListen) listen(); }, 400);
-  };
-  // You've stopped talking: ask iOS to finish the phrase (gives a final result), rather than cutting it off.
-  const wrapUp = () => {
-    if (finishing || done) return; finishing = true;
-    try { r.stop(); } catch (e) {}
-    setTimeout(() => complete('no final'), 1500);
+    // iOS needs speech between two mic sessions, or the next one hears nothing
+    say(nRes ? `Say that again. Hit ${S.target} yards.` : `${S.target}.`);
   };
 
   mode = 'starting'; setMic(); vlog('mic starting');
-  r.onstart = () => { if (done) return; started = true; last = Date.now(); fails = 0; mode = 'listening'; setMic(); vlog('listening'); };
-  r.onspeechstart = () => { last = Date.now(); };
+  r.onstart = () => { started = true; fails = 0; mode = 'listening'; setMic(); vlog('listening' + at()); };
+  r.onaudiostart = () => vlog('audiostart' + at());
+  r.onspeechstart = () => vlog('speechstart' + at());
+  r.onspeechend = () => vlog('speechend' + at());
+  r.onaudioend = () => vlog('audioend' + at());
   r.onresult = e => {
-    if (done) return;
-    last = Date.now();
-    const t = Array.from(e.results, x => x[0].transcript).join(' ').trim();
-    const fin = e.results[e.results.length - 1].isFinal;
-    vlog('heard "' + t + '"' + (fin ? ' (final)' : ''));
+    nRes++; lastRes = Date.now();
+    const res = e.results[e.results.length - 1], t = res[0].transcript.trim();
+    vlog('heard "' + t + '"' + (res.isFinal ? ' (final)' : '') + at() + ' [' + e.results.length + ']');
     $('heard').textContent = `Heard: “${t}”`;
     const a = interpret(t.toLowerCase());
-    pending = a;
-    clearTimeout(settle);
-    if (a && a.kind === 'num') { S.entry = String(a.n); drawEntry(); }
-    if (fin) { complete(); return; }
-    if (a) settle = setTimeout(wrapUp, 1300);
+    if (a) { pending = a; if (a.kind === 'num') { S.entry = String(a.n); drawEntry(); } }
+    // no stop() here: the session must end by itself
   };
   r.onerror = e => {
-    if (done) return;
-    vlog('mic error: ' + e.error);
+    vlog('mic error: ' + e.error + at());
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') blocked = true;
   };
-  r.onend = () => { if (done) return; ended = true; vlog('mic ended'); complete(); };
+  r.onend = () => { vlog('mic ended by itself' + at() + ', results ' + nRes); complete(); };
 
   try { r.start(); } catch (e) { vlog('mic start failed: ' + e.message); complete(); return; }
   dog = setInterval(() => {
-    if (done) { clearInterval(dog); return; }
-    if (!started && Date.now() - last > 3000) { vlog('mic did not start'); complete(); return; }
-    // iPhone sometimes says it's listening but never hears anything: start a fresh mic
-    if (started && !finishing && Date.now() - last > 6000) { vlog('mic heard nothing for 6s, restarting it'); pending = null; complete(); }
+    if (done || rec !== r) { clearInterval(dog); return; }
+    const now = Date.now();
+    if (!started && now - t0 > 5000) { vlog('mic did not start'); complete(); return; }
+    if (cut) return;
+    if (pending && now - lastRes > 6000) {       // heard a number but iOS never closed the session
+      cut = true; vlog('no end 6s after result: CUT by stop()');
+      try { r.stop(); } catch (e) {}
+      setTimeout(() => complete('forced'), 1500);
+    } else if (started && !nRes && now - t0 > 120000) {
+      cut = true; vlog('open 120s with no result and no end: deaf');
+      try { r.stop(); } catch (e) {}
+      setTimeout(() => complete('deaf'), 1500);
+    }
   }, 500);
 };
 
 const micClick = () => {
-  if (mode === 'listening' || mode === 'starting') { wantListen = false; ++gen; stopMic(() => { mode = 'idle'; setMic(); }); vlog('mic stopped by tap'); return; }
+  if (mode === 'listening' || mode === 'starting') { wantListen = false; ++gen; stopMic(() => { mode = 'idle'; setMic(); }, true); return; }
   if (!SR) return;
-  wantListen = true; fails = 0;
-  if (mode !== 'speaking') listen();
+  wantListen = true; fails = 0; empties = 0;
+  if (mode !== 'speaking') say(`Hit ${S.target} yards.`); // speech before the mic, or iOS won't hear
 };
 let lock = null;
 const wakeLock = async () => { try { lock = await navigator.wakeLock?.request('screen'); } catch (e) {} };
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.phase === 'play') { wakeLock(); if (wantListen && !rec && mode !== 'speaking') listen(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.phase === 'play') { wakeLock(); if (wantListen && !rec && mode !== 'speaking') say(`Hit ${S.target} yards.`); } });
 
 // ---------- wire up ----------
 $('pad').innerHTML = [1,2,3,4,5,6,7,8,9,'clear',0,'back'].map(k =>
@@ -474,7 +488,8 @@ $('pad').innerHTML = [1,2,3,4,5,6,7,8,9,'clear',0,'back'].map(k =>
 $('pad').addEventListener('click', e => { const b = e.target.closest('button'); if (b) press(String(b.dataset.k)); });
 $('start').addEventListener('click', start);
 $('rec').addEventListener('click', record);
-$('again').addEventListener('click', () => { S.phase = 'setup'; show(); persist(); });
+$('again').addEventListener('click', () => { S = {phase:'setup', total:S.total, ball:0, target:null, entry:'', shots:[]}; persist(); $('resume').hidden = true; show(); });
+$('resume').addEventListener('click', () => { if (!saved) return; S = saved; saved = null; $('resume').hidden = true; show(); vlog('resumed session at shot ' + S.ball); wantListen = !!SR && $('hands').checked; say(`Resuming. Shot ${S.ball} of ${S.total}. Hit ${S.target} yards.`); });
 $('quit').addEventListener('click', finish);
 $('replay').addEventListener('click', () => say(`Hit ${S.target} yards.`));
 $('mic').addEventListener('click', micClick);
@@ -487,7 +502,10 @@ addEventListener('keydown', e => {
 });
 
 // ---------- restore ----------
-try { const saved = JSON.parse(localStorage.getItem('sgt-live') || 'null'); if (saved && saved.phase && Array.isArray(saved.shots)) S = saved; } catch (e) {}
+// Always open on a fresh start screen. An unfinished session is only continued if you tap Resume.
+let saved = null;
+try { const x = JSON.parse(localStorage.getItem('sgt-live') || 'null'); if (x && x.phase === 'play' && Array.isArray(x.shots) && x.shots.length) saved = x; if (x && x.total) S.total = x.total; } catch (e) {}
+if (saved) { $('resume').hidden = false; $('resume').textContent = `Resume unfinished session (shot ${saved.ball} of ${saved.total})`; }
 $('balls').value = S.total;
 if (SR) $('mic').hidden = false; else { $('handsRow').hidden = true; $('handsNote').textContent = 'This browser cannot listen for speech; use the keypad.'; }
 show();
