@@ -132,19 +132,30 @@ let S = {phase:'setup', total:20, ball:0, target:null, entry:'', shots:[]};
 let rec = null, listening = false, wantListen = false;
 
 // ---------- speech out ----------
-let speaking = false;
-const say = (text, then) => {
-  const done = () => { speaking = false; then && then(); resumeListen(); };
-  if (!$('voice').checked || !window.speechSynthesis) { done(); return; }
-  try {
-    const sy = window.speechSynthesis; sy.cancel();
-    pauseListen(); speaking = true;
-    const u = new SpeechSynthesisUtterance(text); u.rate = 0.95; u.lang = 'en-US';
-    let fired = false; const fin = () => { if (!fired) { fired = true; setTimeout(done, 250); } };
-    u.onend = fin; u.onerror = fin;
-    setTimeout(fin, 1500 + text.length * 90); // safety if onend never fires
-    sy.speak(u);
-  } catch (e) { done(); }
+// The mic stays on the whole session; while the phone talks we just ignore what it hears.
+let speaking = false, quietUntil = 0;
+const keep = []; // iOS drops utterances that get garbage-collected
+const say = text => {
+  if (!$('voice').checked || !window.speechSynthesis) return;
+  const sy = window.speechSynthesis;
+  speaking = true; setMic();
+  let tries = 0;
+  const go = () => {
+    tries++;
+    if (sy.speaking || sy.pending) sy.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 0.95; u.lang = 'en-US';
+    keep.push(u); if (keep.length > 6) keep.shift();
+    let started = false, fin = false;
+    const end = () => { if (fin) return; fin = true; speaking = false; quietUntil = Date.now() + 900; ignoreHeard(); setMic(); };
+    u.onstart = () => { started = true; };
+    u.onend = end; u.onerror = end;
+    try { sy.resume(); sy.speak(u); } catch (e) { end(); return; }
+    // iOS sometimes silently skips an utterance: if it hasn't started, try again (up to 3 times)
+    setTimeout(() => { if (!started && !fin) { if (tries < 3) { fin = true; go(); } else end(); } }, 1300);
+    setTimeout(end, 3000 + text.length * 110);
+  };
+  go();
 };
 
 // ---------- spoken numbers ----------
@@ -299,46 +310,62 @@ const drawChart = () => {
 const ro = new ResizeObserver(drawChart); ro.observe($('chart'));
 
 // ---------- hands-free listening (Safari / Chrome Web Speech) ----------
+// One recognition session for the whole round. iOS keeps adding to the same transcript,
+// so we remember how much of it we've already used and only read what's new.
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let full = '', used = 0, settle = null, restarts = 0;
 const setMic = () => {
-  const on = wantListen;
-  $('mic').classList.toggle('on', on && listening);
-  $('micTxt').textContent = !on ? 'Tap to start listening' : speaking ? 'Speaking…' : listening ? 'Listening… say the distance' : 'Starting mic…';
+  $('mic').classList.toggle('on', wantListen && listening && !speaking);
+  $('micTxt').textContent = !wantListen ? 'Tap to start listening' : speaking ? 'Speaking…' : listening ? 'Listening… say the distance' : 'Starting mic…';
 };
-const handle = (text, final) => {
-  if (speaking || S.phase !== 'play') return;
-  $('heard').textContent = `Heard: “${text}”`;
-  const t = text.toLowerCase();
-  if (!final) { const n = parseNum(t); if (n && n <= 150) { S.entry = String(n); drawEntry(); } return; }
-  if (/\b(repeat|again|what)\b/.test(t)) { say(`Hit ${S.target} yards.`); return; }
-  if (/\b(undo|scratch|delete|wrong|go back)\b/.test(t)) { undo(); return; }
-  if (/\b(end|stop|finish|done) ?(the )?(session)?\b/.test(t) && !/\d|ty|teen/.test(t)) { finish(); return; }
+const ignoreHeard = () => { used = full.length; clearTimeout(settle); };
+const ECHO = /next shot|starting session|session complete|removed|nothing to undo|excellent|good shot|solid/;
+const accept = n => { ignoreHeard(); S.entry = String(n); drawEntry(); record(); };
+const onHeard = isFinal => {
+  if (speaking || Date.now() < quietUntil || S.phase !== 'play') { ignoreHeard(); return; }
+  const t = full.slice(used).toLowerCase().trim();
+  if (!t) return;
+  $('heard').textContent = `Heard: “${t}”`;
+  if (ECHO.test(t)) { ignoreHeard(); return; }
+  if (/\b(repeat|again|say that|what)\b/.test(t)) { ignoreHeard(); say(`Hit ${S.target} yards.`); return; }
+  if (/\b(undo|scratch|delete|wrong|go back)\b/.test(t)) { ignoreHeard(); undo(); return; }
+  if (/\b(end|stop|finish)\b/.test(t) && !/\d|ty|teen/.test(t)) { ignoreHeard(); finish(); return; }
   const n = parseNum(t);
-  if (n != null && n > 0 && n <= 150) { S.entry = String(n); drawEntry(); record(); }
+  clearTimeout(settle);
+  if (n == null || n <= 0 || n > 150) return;
+  S.entry = String(n); drawEntry();
+  // accept when the phone says the phrase is final, or once the number stops changing
+  if (isFinal) accept(n); else settle = setTimeout(() => accept(n), 1100);
 };
 const makeRec = () => {
   const r = new SR();
   r.lang = 'en-US'; r.continuous = true; r.interimResults = true; r.maxAlternatives = 1;
-  r.onstart = () => { listening = true; setMic(); };
+  r.onstart = () => { listening = true; restarts = 0; setMic(); };
   r.onresult = e => {
-    for (let i = e.resultIndex; i < e.results.length; i++) handle(e.results[i][0].transcript.trim(), e.results[i].isFinal);
+    full = Array.from(e.results, x => x[0].transcript).join(' ');
+    if (used > full.length) used = 0;
+    onHeard(e.results[e.results.length - 1].isFinal);
   };
   r.onerror = e => {
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
-      wantListen = false; $('heard').textContent = 'Microphone blocked. Allow it in Safari settings, or use the keypad.';
+      wantListen = false; setMic();
+      $('heard').textContent = 'Microphone blocked. Allow it for this site in Safari, then tap the mic button.';
     }
   };
-  r.onend = () => { listening = false; setMic(); if (wantListen && !speaking) setTimeout(resumeListen, 200); };
+  r.onend = () => {
+    listening = false; full = ''; used = 0; setMic();
+    // iOS ends the session after a long silence; start a new one (backing off if it keeps failing)
+    if (wantListen && S.phase === 'play') setTimeout(resumeListen, Math.min(300 * ++restarts, 3000));
+  };
   return r;
 };
 const resumeListen = () => {
   setMic();
-  if (!wantListen || speaking || listening || S.phase !== 'play') return;
+  if (!wantListen || listening || S.phase !== 'play') return;
   try { rec = rec || makeRec(); rec.start(); } catch (e) {}
 };
-const pauseListen = () => { try { rec && listening && rec.abort(); } catch (e) {} };
 const startListen = () => { if (!SR) return; wantListen = true; resumeListen(); };
-const stopListen = () => { wantListen = false; pauseListen(); setMic(); };
+const stopListen = () => { wantListen = false; clearTimeout(settle); try { rec && rec.abort(); } catch (e) {} setMic(); };
 const micClick = () => { if (wantListen) stopListen(); else startListen(); };
 let lock = null;
 const wakeLock = async () => { try { lock = await navigator.wakeLock?.request('screen'); } catch (e) {} };
