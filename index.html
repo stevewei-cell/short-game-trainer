@@ -62,6 +62,10 @@ svg.chart{width:100%;display:block}
 .legend{display:flex;flex-wrap:wrap;gap:12px;font-size:13px;color:var(--mute);margin-top:8px}
 .legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:4px;vertical-align:-1px}
 [hidden]{display:none!important}
+.mic.tap{background:var(--acc);color:#1d1a05}
+.log{margin-top:14px;color:#fff}.log summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600}
+.log pre{background:#00000040;border-radius:10px;padding:10px;font-size:12px;white-space:pre-wrap;max-height:300px;overflow:auto;margin:0}
+.ver{color:#cfe5d6;font-size:13px;text-align:center;margin:10px 0 0}
 </style>
 </head>
 <body>
@@ -103,6 +107,8 @@ svg.chart{width:100%;display:block}
       <ul class="shots" id="recent"></ul>
     </div>
     <button id="quit" style="width:100%;background:#ffffff20;color:#fff">End session early</button>
+    <details class="log"><summary>Voice log (for troubleshooting)</summary><pre id="vlog"></pre></details>
+    <p class="ver">Version 3</p>
   </section>
 
   <section id="results" hidden>
@@ -129,34 +135,6 @@ svg.chart{width:100%;display:block}
 {
 const $ = id => document.getElementById(id);
 let S = {phase:'setup', total:20, ball:0, target:null, entry:'', shots:[]};
-let rec = null, listening = false, wantListen = false;
-
-// ---------- speech out ----------
-// The mic stays on the whole session; while the phone talks we just ignore what it hears.
-let speaking = false, quietUntil = 0;
-const keep = []; // iOS drops utterances that get garbage-collected
-const say = text => {
-  if (!$('voice').checked || !window.speechSynthesis) return;
-  const sy = window.speechSynthesis;
-  speaking = true; setMic();
-  let tries = 0;
-  const go = () => {
-    tries++;
-    if (sy.speaking || sy.pending) sy.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    u.rate = 0.95; u.lang = 'en-US';
-    keep.push(u); if (keep.length > 6) keep.shift();
-    let started = false, fin = false;
-    const end = () => { if (fin) return; fin = true; speaking = false; quietUntil = Date.now() + 900; ignoreHeard(); setMic(); };
-    u.onstart = () => { started = true; };
-    u.onend = end; u.onerror = end;
-    try { sy.resume(); sy.speak(u); } catch (e) { end(); return; }
-    // iOS sometimes silently skips an utterance: if it hasn't started, try again (up to 3 times)
-    setTimeout(() => { if (!started && !fin) { if (tries < 3) { fin = true; go(); } else end(); } }, 1300);
-    setTimeout(end, 3000 + text.length * 110);
-  };
-  go();
-};
 
 // ---------- spoken numbers ----------
 const ONES = {zero:0,oh:0,one:1,two:2,to:2,too:2,three:3,four:4,for:4,five:5,six:6,seven:7,eight:8,ate:8,nine:9,ten:10,eleven:11,twelve:12,thirteen:13,fourteen:14,fifteen:15,sixteen:16,seventeen:17,eighteen:18,nineteen:19};
@@ -224,7 +202,8 @@ const start = () => {
   $('balls').value = S.total;
   $('heard').textContent = '';
   show(); persist();
-  if ($('hands').checked) startListen();
+  wantListen = !!SR && $('hands').checked;
+  vlog('session start, hands-free ' + (wantListen ? 'on' : 'off'));
   wakeLock();
   say(`Starting session. ${S.total} balls. Hit ${S.target} yards.`);
 };
@@ -254,8 +233,8 @@ const undo = () => {
   say(`Removed ${last.actual}. Shot ${S.ball} again. Hit ${S.target} yards.`);
 };
 const finish = () => {
-  stopListen();
-  if (!S.shots.length) { S.phase = 'setup'; show(); persist(); return; }
+  wantListen = false;
+  if (!S.shots.length) { ++gen; stopMic(() => {}); mode = 'idle'; S.phase = 'setup'; show(); persist(); return; }
   S.phase = 'results'; show(); persist();
   say(`Session complete. Average miss ${avgMiss()} yards. Great work.`);
 };
@@ -309,67 +288,170 @@ const drawChart = () => {
 };
 const ro = new ResizeObserver(drawChart); ro.observe($('chart'));
 
-// ---------- hands-free listening (Safari / Chrome Web Speech) ----------
-// One recognition session for the whole round. iOS keeps adding to the same transcript,
-// so we remember how much of it we've already used and only read what's new.
+// ---------- voice: strict turn-taking ----------
+// iPhone can't reliably talk and listen at the same time, so every turn goes:
+// mic off -> wait -> speak -> wait -> mic on (a fresh recognizer each time). They never overlap.
+// `gen` numbers each turn; callbacks from an older turn see a different gen and do nothing.
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let full = '', used = 0, settle = null, restarts = 0;
+let wantListen = false, rec = null, mode = 'idle', gen = 0, fails = 0, settle = null, curU = null;
+const keep = []; // iOS drops utterances that get garbage-collected mid-speech
+const logs = [];
+const vlog = m => {
+  logs.push(new Date().toTimeString().slice(0, 8) + '  ' + m);
+  if (logs.length > 60) logs.shift();
+  $('vlog').textContent = logs.slice().reverse().join('\n');
+};
 const setMic = () => {
-  $('mic').classList.toggle('on', wantListen && listening && !speaking);
-  $('micTxt').textContent = !wantListen ? 'Tap to start listening' : speaking ? 'Speaking…' : listening ? 'Listening… say the distance' : 'Starting mic…';
+  const b = $('mic');
+  b.classList.toggle('on', mode === 'listening');
+  b.classList.toggle('tap', mode === 'tap');
+  $('micTxt').textContent =
+    mode === 'speaking' ? 'Speaking…' :
+    mode === 'starting' ? 'Starting mic…' :
+    mode === 'listening' ? 'Listening… say the distance' :
+    mode === 'tap' ? 'Tap here to listen' :
+    wantListen ? 'Waiting…' : 'Tap to start listening';
 };
-const ignoreHeard = () => { used = full.length; clearTimeout(settle); };
-const ECHO = /next shot|starting session|session complete|removed|nothing to undo|excellent|good shot|solid/;
-const accept = n => { ignoreHeard(); S.entry = String(n); drawEntry(); record(); };
-const onHeard = isFinal => {
-  if (speaking || Date.now() < quietUntil || S.phase !== 'play') { ignoreHeard(); return; }
-  const t = full.slice(used).toLowerCase().trim();
-  if (!t) return;
-  $('heard').textContent = `Heard: “${t}”`;
-  if (ECHO.test(t)) { ignoreHeard(); return; }
-  if (/\b(repeat|again|say that|what)\b/.test(t)) { ignoreHeard(); say(`Hit ${S.target} yards.`); return; }
-  if (/\b(undo|scratch|delete|wrong|go back)\b/.test(t)) { ignoreHeard(); undo(); return; }
-  if (/\b(end|stop|finish)\b/.test(t) && !/\d|ty|teen/.test(t)) { ignoreHeard(); finish(); return; }
-  const n = parseNum(t);
+
+const stopMic = cb => {
   clearTimeout(settle);
-  if (n == null || n <= 0 || n > 150) return;
-  S.entry = String(n); drawEntry();
-  // accept when the phone says the phrase is final, or once the number stops changing
-  if (isFinal) accept(n); else settle = setTimeout(() => accept(n), 1100);
+  const r = rec; rec = null;
+  if (!r) { cb(); return; }
+  let done = false;
+  const fin = () => { if (done) return; done = true; vlog('mic off'); setTimeout(cb, 350); };
+  r.onresult = r.onerror = r.onstart = null;
+  r.onend = fin;
+  try { r.abort(); } catch (e) {}
+  setTimeout(fin, 1000); // in case iOS never reports the end
 };
-const makeRec = () => {
-  const r = new SR();
-  r.lang = 'en-US'; r.continuous = true; r.interimResults = true; r.maxAlternatives = 1;
-  r.onstart = () => { listening = true; restarts = 0; setMic(); };
+
+const say = text => {
+  const my = ++gen;
+  mode = 'speaking'; setMic();
+  stopMic(() => { if (my === gen) speakNow(text, my); });
+};
+
+const speakNow = (text, my) => {
+  let finished = false;
+  const after = why => {
+    if (finished) return; finished = true;
+    if (my !== gen) return;
+    vlog('spoke' + (why ? ' (' + why + ')' : ''));
+    mode = 'idle'; setMic();
+    setTimeout(() => { if (my === gen) listen(); }, 400);
+  };
+  const sy = window.speechSynthesis;
+  if (!$('voice').checked || !sy) { after('voice off'); return; }
+  let tries = 0;
+  const go = () => {
+    if (finished || my !== gen) return;
+    tries++;
+    if (curU) curU.dead = true;
+    if (sy.speaking || sy.pending) sy.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 0.95; u.lang = 'en-US';
+    curU = u; keep.push(u); if (keep.length > 8) keep.shift();
+    let started = false;
+    u.onstart = () => { if (u.dead) return; started = true; vlog('speaking: ' + text + (tries > 1 ? ' [try ' + tries + ']' : '')); };
+    u.onend = () => { if (!u.dead) after(); };
+    u.onerror = e => {
+      if (u.dead) return;
+      vlog('speech error: ' + e.error);
+      if (!started && tries < 3) setTimeout(go, 300); else after('error');
+    };
+    try { sy.resume(); sy.speak(u); } catch (e) { after('speak threw'); return; }
+    // iOS sometimes silently skips an utterance: if it hasn't started, try again
+    setTimeout(() => {
+      if (u.dead || started || finished) return;
+      vlog('speech did not start');
+      if (tries < 3) go(); else after('never started');
+    }, 1500);
+  };
+  go();
+  setTimeout(() => { if (!finished) after('timeout'); }, 5000 + text.length * 120);
+};
+
+// What did the golfer say? Returns an action or null.
+const interpret = t => {
+  if (/\b(repeat|again|say that|what)\b/.test(t)) return {kind: 'repeat'};
+  if (/\b(undo|scratch|delete|wrong|go back)\b/.test(t)) return {kind: 'undo'};
+  if (/\b(end|stop|finish)\b/.test(t) && !/\d|ty|teen/.test(t)) return {kind: 'end'};
+  const n = parseNum(t);
+  return n != null && n > 0 && n <= 150 ? {kind: 'num', n} : null;
+};
+const act = a => {
+  vlog('action: ' + (a.kind === 'num' ? a.n : a.kind));
+  if (a.kind === 'num') { S.entry = String(a.n); drawEntry(); record(); }
+  else if (a.kind === 'repeat') say(`Hit ${S.target} yards.`);
+  else if (a.kind === 'undo') undo();
+  else finish();
+};
+
+const listen = () => {
+  if (!SR || !wantListen || S.phase !== 'play' || rec) { if (!rec) { mode = 'idle'; setMic(); } return; }
+  const my = gen;
+  const r = new SR(); rec = r;
+  r.lang = 'en-US'; r.continuous = false; r.interimResults = true; r.maxAlternatives = 1;
+  let started = false, used = false, pending = null, blocked = false;
+  const fire = a => { if (used) return; used = true; clearTimeout(settle); act(a); };
+  mode = 'starting'; setMic(); vlog('mic starting');
+  r.onstart = () => { if (rec !== r) return; started = true; fails = 0; mode = 'listening'; setMic(); vlog('listening'); };
   r.onresult = e => {
-    full = Array.from(e.results, x => x[0].transcript).join(' ');
-    if (used > full.length) used = 0;
-    onHeard(e.results[e.results.length - 1].isFinal);
+    if (rec !== r || used) return;
+    const t = Array.from(e.results, x => x[0].transcript).join(' ').trim();
+    const fin = e.results[e.results.length - 1].isFinal;
+    vlog('heard "' + t + '"' + (fin ? ' (final)' : ''));
+    $('heard').textContent = `Heard: “${t}”`;
+    const a = interpret(t.toLowerCase());
+    clearTimeout(settle); pending = a;
+    if (!a) return;
+    if (a.kind === 'num') { S.entry = String(a.n); drawEntry(); }
+    // act when the phone says the phrase is final, or once it stops changing for a moment
+    if (fin) fire(a); else settle = setTimeout(() => { if (rec === r) fire(a); }, 1100);
   };
   r.onerror = e => {
-    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
-      wantListen = false; setMic();
-      $('heard').textContent = 'Microphone blocked. Allow it for this site in Safari, then tap the mic button.';
-    }
+    if (rec !== r) return;
+    vlog('mic error: ' + e.error);
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') blocked = true;
   };
   r.onend = () => {
-    listening = false; full = ''; used = 0; setMic();
-    // iOS ends the session after a long silence; start a new one (backing off if it keeps failing)
-    if (wantListen && S.phase === 'play') setTimeout(resumeListen, Math.min(300 * ++restarts, 3000));
+    if (rec !== r) return;
+    rec = null; clearTimeout(settle);
+    vlog('mic ended');
+    if (!used && pending) { // number heard but the mic closed before it settled
+      const a = pending;
+      setTimeout(() => { if (my === gen) fire(a); }, 350); // let iOS hand audio back before speaking
+      return;
+    }
+    if (used) return;
+    if (!started || blocked) fails++;
+    if (blocked || fails >= 3) {
+      mode = 'tap'; setMic();
+      $('heard').textContent = blocked ? 'Microphone not allowed. Tap the green button, and set Microphone to Allow in Safari’s aA › Website Settings.' : 'Mic stopped. Tap the green button to keep listening.';
+      return;
+    }
+    // nothing said yet (you were walking up / swinging): keep listening
+    setTimeout(() => { if (my === gen && !rec && wantListen) listen(); }, 300);
   };
-  return r;
+  try { r.start(); } catch (e) { vlog('mic start failed: ' + e.message); rec = null; fails++; mode = 'tap'; setMic(); return; }
+  setTimeout(() => {
+    if (rec !== r || started) return;
+    vlog('mic did not start');
+    const end = r.onend;
+    try { r.abort(); } catch (e) {}
+    setTimeout(() => { if (rec === r) end(); }, 500);
+  }, 3000);
 };
-const resumeListen = () => {
-  setMic();
-  if (!wantListen || listening || S.phase !== 'play') return;
-  try { rec = rec || makeRec(); rec.start(); } catch (e) {}
+
+const micClick = () => {
+  if (mode === 'listening' || mode === 'starting') { wantListen = false; ++gen; stopMic(() => { mode = 'idle'; setMic(); }); vlog('mic stopped by tap'); return; }
+  if (!SR) return;
+  wantListen = true; fails = 0;
+  if (mode !== 'speaking') listen();
 };
-const startListen = () => { if (!SR) return; wantListen = true; resumeListen(); };
-const stopListen = () => { wantListen = false; clearTimeout(settle); try { rec && rec.abort(); } catch (e) {} setMic(); };
-const micClick = () => { if (wantListen) stopListen(); else startListen(); };
 let lock = null;
 const wakeLock = async () => { try { lock = await navigator.wakeLock?.request('screen'); } catch (e) {} };
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.phase === 'play') { wakeLock(); resumeListen(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.phase === 'play') { wakeLock(); if (wantListen && !rec && mode !== 'speaking') listen(); } });
 
 // ---------- wire up ----------
 $('pad').innerHTML = [1,2,3,4,5,6,7,8,9,'clear',0,'back'].map(k =>
