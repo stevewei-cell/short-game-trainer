@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Short Game Trainer</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0f4d2e">
+<meta name="x-search" content="A wedge practice trainer for golf. It calls out random target distances from 30 to 100 yards, you say or tap the distance you actually hit, and it adapts to drill the distances you are least consistent at. Ends with a candlestick chart of high, low and average per distance. Like a range practice log or short game drill app.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#0f4d2e,#08281a);--card:light-dark(#ffffff,#10301f);--ink:light-dark(#0e1a13,#e9f3ec);--mute:light-dark(#5b6b61,#9db5a6);--line:light-dark(#dfe6e1,#23452f);--key:light-dark(#f2f5f3,#163b27);--acc:#ffd23f;--green:#1f8a4c;--over:#d9622b;--short:#2f7fd1}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Archivo,system-ui,sans-serif;overflow-x:clip;min-height:100vh}
+main{max-width:520px;margin:0 auto;padding:20px 16px 40px}
+main.wide{max-width:900px}
+header{color:#fff;display:flex;align-items:center;gap:12px;margin-bottom:16px}
+header svg{flex:none}
+h1{font-size:32px;line-height:1.05;margin:0;font-weight:800}
+header p{margin:2px 0 0;color:#cfe5d6;font-size:15px}
+.card{background:var(--card);border-radius:20px;padding:20px;margin-bottom:14px}
+label{font-weight:700;font-size:14px;color:var(--mute);display:block;margin-bottom:8px}
+input{width:100%;font:800 28px Archivo,sans-serif;text-align:center;padding:12px;border:2px solid var(--line);border-radius:14px;background:var(--key);color:var(--ink)}
+button{font:700 18px Archivo,sans-serif;border:0;border-radius:14px;min-height:52px;cursor:pointer;color:var(--ink);background:var(--key)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.go{background:var(--acc);color:#1d1a05;width:100%;font-size:20px;min-height:60px}
+.go:disabled{opacity:.4}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+.row>*{flex:1}
+.toggle{display:flex;align-items:center;gap:10px;font-weight:600;color:var(--ink);margin:14px 0 0}
+.toggle input{width:24px;height:24px}
+.note{font-size:14px;color:var(--mute);margin:12px 0 0}
+.prog{display:flex;justify-content:space-between;color:#fff;font-weight:700;margin-bottom:8px}
+.bar{height:8px;background:#ffffff30;border-radius:9px;overflow:hidden;margin-bottom:14px}
+.bar i{display:block;height:100%;background:var(--acc);transition:width .3s}
+.target{background:var(--acc);color:#1d1a05;border-radius:20px;padding:18px;text-align:center;margin-bottom:14px;position:relative}
+.target small{font-weight:700;font-size:14px;letter-spacing:.02em}
+.target b{display:block;font-size:96px;line-height:1;font-weight:800}
+.target span{font-size:20px;font-weight:700}
+.replay{position:absolute;right:10px;top:10px;min-height:44px;min-width:44px;background:#00000014;color:#1d1a05;font-size:14px;padding:0 12px}
+.entry{display:flex;align-items:center;justify-content:center;gap:8px;font-size:48px;font-weight:800;min-height:72px;background:var(--key);border-radius:14px;margin-bottom:12px}
+.entry em{font-style:normal;font-size:18px;color:var(--mute);font-weight:600}
+.heard{text-align:center;color:var(--mute);font-size:14px;min-height:20px;margin:-4px 0 10px}
+.pad{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.pad button{font-size:26px;min-height:60px}
+.mic{width:100%;margin-bottom:12px;background:var(--green);color:#fff;display:flex;align-items:center;justify-content:center;gap:10px}
+.mic.on{background:#c62f2f;animation:pulse 1.2s infinite}
+@keyframes pulse{50%{opacity:.75}}
+@media(prefers-reduced-motion:reduce){.mic.on{animation:none}.bar i{transition:none}}
+.shots{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.shots li{display:grid;grid-template-columns:auto 1fr 1fr auto;gap:10px;background:var(--key);border-radius:10px;padding:8px 12px;font-size:15px}
+.shots .n{color:var(--mute)}
+.pos{color:var(--over);font-weight:700}.neg{color:var(--short);font-weight:700}.zero{color:var(--green);font-weight:700}
+h2{font-size:22px;margin:0 0 4px}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0}
+.stats div{background:var(--key);border-radius:14px;padding:12px}
+.stats small{color:var(--mute);font-size:13px;font-weight:600}
+.stats b{display:block;font-size:28px}
+svg.chart{width:100%;display:block}
+.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:13px;color:var(--mute);margin-top:8px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:4px;vertical-align:-1px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main id="app">
+  <header>
+    <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="36" r="6" fill="#fff"/><path d="M16 4v28" stroke="#fff" stroke-width="3"/><path d="M17 5l16 6-16 6z" fill="#ffd23f"/></svg>
+    <div><h1>Short Game Trainer</h1><p>Wedge distance practice, called out loud</p></div>
+  </header>
+
+  <section id="setup">
+    <div class="card">
+      <label for="balls">Number of balls</label>
+      <input id="balls" type="text" inputmode="numeric" pattern="[0-9]*" value="20">
+      <p class="note">Minimum 10. Targets run from 30 to 100 yards in 5-yard steps. After 10 shots it focuses on the distances you're least consistent at.</p>
+      <label class="toggle"><input id="voice" type="checkbox" checked> Speak targets out loud</label>
+      <label class="toggle" id="handsRow"><input id="hands" type="checkbox" checked> Listen for my distance (hands-free)</label>
+      <p class="note" id="handsNote">After each target, just say the distance you hit, like “forty two”. You can also say “repeat”, “undo” or “end session”. Allow the microphone when Safari asks.</p>
+    </div>
+    <button class="go" id="start">Start session</button>
+  </section>
+
+  <section id="play" hidden>
+    <div class="prog"><span id="count">Shot 1 of 20</span><span id="avgLive"></span></div>
+    <div class="bar"><i id="fill" style="width:0"></i></div>
+    <div class="target">
+      <small>Target</small>
+      <b id="tgt">--</b><span>yards</span>
+      <button class="replay" id="replay" aria-label="Say target again">Repeat</button>
+    </div>
+    <div class="card">
+      <button class="mic" id="mic" hidden aria-live="polite"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="2" width="8" height="13" rx="4" fill="currentColor"/><path d="M5 11a7 7 0 0014 0M12 18v4" stroke="currentColor" stroke-width="2" fill="none"/></svg><span id="micTxt">Tap to start listening</span></button>
+      <div class="entry" aria-live="polite"><span id="act">-</span><em id="yds" hidden>yards</em></div>
+      <div class="heard" id="heard"></div>
+      <div class="pad" id="pad"></div>
+      <button class="go" id="rec" disabled>Record shot</button>
+    </div>
+    <div class="card" id="recentCard" hidden>
+      <h2>Recent shots</h2>
+      <ul class="shots" id="recent"></ul>
+    </div>
+    <button id="quit" style="width:100%;background:#ffffff20;color:#fff">End session early</button>
+  </section>
+
+  <section id="results" hidden>
+    <div class="card">
+      <h2 id="resTitle">Session complete</h2>
+      <div class="stats">
+        <div><small>Avg miss</small><b id="sAvg">-</b></div>
+        <div><small>Most consistent</small><b id="sBest">-</b></div>
+        <div><small>Least consistent</small><b id="sWorst">-</b></div>
+      </div>
+      <p class="note" style="margin:0 0 8px">Each distance shows your high, low and average (dot). Dashed line is the target; σ is the spread.</p>
+      <svg class="chart" id="chart" height="300"></svg>
+      <div class="legend"><span><i style="background:#22a35a"></i>σ ≤3y</span><span><i style="background:#84b916"></i>≤5y</span><span><i style="background:#d9a80b"></i>≤8y</span><span><i style="background:#e0483f"></i>&gt;8y</span></div>
+    </div>
+    <button class="go" id="again">New session</button>
+    <div class="card" style="margin-top:14px">
+      <h2>All shots</h2>
+      <ul class="shots" id="all"></ul>
+    </div>
+  </section>
+</main>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+let S = {phase:'setup', total:20, ball:0, target:null, entry:'', shots:[]};
+let rec = null, listening = false, wantListen = false;
+
+// ---------- speech out ----------
+let speaking = false;
+const say = (text, then) => {
+  const done = () => { speaking = false; then && then(); resumeListen(); };
+  if (!$('voice').checked || !window.speechSynthesis) { done(); return; }
+  try {
+    const sy = window.speechSynthesis; sy.cancel();
+    pauseListen(); speaking = true;
+    const u = new SpeechSynthesisUtterance(text); u.rate = 0.95; u.lang = 'en-US';
+    let fired = false; const fin = () => { if (!fired) { fired = true; setTimeout(done, 250); } };
+    u.onend = fin; u.onerror = fin;
+    setTimeout(fin, 1500 + text.length * 90); // safety if onend never fires
+    sy.speak(u);
+  } catch (e) { done(); }
+};
+
+// ---------- spoken numbers ----------
+const ONES = {zero:0,oh:0,one:1,two:2,to:2,too:2,three:3,four:4,for:4,five:5,six:6,seven:7,eight:8,ate:8,nine:9,ten:10,eleven:11,twelve:12,thirteen:13,fourteen:14,fifteen:15,sixteen:16,seventeen:17,eighteen:18,nineteen:19};
+const TENS = {twenty:20,thirty:30,forty:40,fourty:40,fifty:50,sixty:60,seventy:70,eighty:80,ninety:90};
+const parseNum = raw => {
+  const t = raw.toLowerCase().replace(/-/g,' ');
+  const d = t.match(/\d+/);
+  if (d) return +d[0];
+  let total = null, cur = 0;
+  for (const w of t.split(/[^a-z]+/)) {
+    if (w === 'hundred') { cur = (cur || 1) * 100; total = cur; continue; }
+    if (w in TENS) { cur += TENS[w]; total = cur; continue; }
+    if (w in ONES) { cur += ONES[w]; total = cur; }
+  }
+  return total;
+};
+
+// ---------- logic (from the original app) ----------
+const rand = () => Math.floor(Math.random() * 15) * 5 + 30;
+const spreadByTarget = () => {
+  const g = {};
+  S.shots.forEach(s => (g[s.target] ??= []).push(Math.abs(s.actual - s.target)));
+  const v = {};
+  for (const k in g) { const e = g[k], m = e.reduce((a,b)=>a+b,0)/e.length; v[k] = Math.sqrt(e.reduce((s,x)=>s+(x-m)**2,0)/e.length) + m; }
+  return v;
+};
+const nextTarget = () => {
+  if (S.shots.length < 10 || Math.random() >= 0.6) return rand();
+  const top = Object.entries(spreadByTarget()).sort((a,b)=>b[1]-a[1]).slice(0,3);
+  return top.length ? +top[Math.floor(Math.random()*top.length)][0] : rand();
+};
+const feedback = err => err <= 3 ? 'Excellent!' : err <= 6 ? 'Good shot.' : err <= 10 ? 'Solid.' : '';
+
+// ---------- render ----------
+const show = () => {
+  for (const p of ['setup','play','results']) $(p).hidden = S.phase !== p;
+  $('app').classList.toggle('wide', S.phase === 'results');
+  if (S.phase === 'play') drawPlay();
+  if (S.phase === 'results') drawResults();
+};
+const errCls = e => e > 0 ? 'pos' : e < 0 ? 'neg' : 'zero';
+const shotRow = s => `<li><span class="n">#${s.ball}</span><span>Target ${s.target}</span><span>Hit ${s.actual}</span><span class="${errCls(s.error)}">${s.error>0?'+':''}${s.error}</span></li>`;
+const avgMiss = () => S.shots.length ? (S.shots.reduce((a,s)=>a+Math.abs(s.error),0)/S.shots.length).toFixed(1) : null;
+const drawPlay = () => {
+  $('count').textContent = `Shot ${S.ball} of ${S.total}`;
+  const a = avgMiss(); $('avgLive').textContent = a ? `Avg miss ${a}y` : '';
+  $('fill').style.width = ((S.ball - 1) / S.total * 100) + '%';
+  $('tgt').textContent = S.target;
+  drawEntry();
+  $('recentCard').hidden = !S.shots.length;
+  $('recent').innerHTML = S.shots.slice(-5).reverse().map(shotRow).join('');
+};
+const drawEntry = () => {
+  $('act').textContent = S.entry || '-';
+  $('yds').hidden = !S.entry;
+  $('rec').disabled = !S.entry;
+};
+
+const persist = () => { try { localStorage.setItem('sgt-live', JSON.stringify(S)); } catch (e) {} };
+
+// ---------- actions ----------
+const start = () => {
+  const n = parseInt($('balls').value, 10);
+  S = {phase:'play', total: n >= 10 ? n : 20, ball:1, target:rand(), entry:'', shots:[]};
+  $('balls').value = S.total;
+  $('heard').textContent = '';
+  show(); persist();
+  if ($('hands').checked) startListen();
+  wakeLock();
+  say(`Starting session. ${S.total} balls. Hit ${S.target} yards.`);
+};
+const press = k => {
+  if (k === 'clear') S.entry = '';
+  else if (k === 'back') S.entry = S.entry.slice(0, -1);
+  else if (+(S.entry + k) <= 150) S.entry = (S.entry + k).replace(/^0+(?=\d)/, '');
+  drawEntry();
+};
+const record = () => {
+  if (!S.entry) return;
+  const actual = +S.entry;
+  S.shots.push({ball:S.ball, target:S.target, actual, error: actual - S.target});
+  const fb = `${actual}. ` + feedback(Math.abs(actual - S.target));
+  $('heard').textContent = '';
+  if (S.ball < S.total) {
+    S.ball++; S.target = nextTarget(); S.entry = '';
+    show(); persist();
+    say(`${fb} Next shot, ${S.ball} of ${S.total}. Hit ${S.target} yards.`);
+  } else finish();
+};
+const undo = () => {
+  const last = S.shots.pop();
+  if (!last) { say(`Nothing to undo. Hit ${S.target} yards.`); return; }
+  S.ball = last.ball; S.target = last.target; S.entry = '';
+  show(); persist();
+  say(`Removed ${last.actual}. Shot ${S.ball} again. Hit ${S.target} yards.`);
+};
+const finish = () => {
+  stopListen();
+  if (!S.shots.length) { S.phase = 'setup'; show(); persist(); return; }
+  S.phase = 'results'; show(); persist();
+  say(`Session complete. Average miss ${avgMiss()} yards. Great work.`);
+};
+
+// ---------- results ----------
+const sigmaColor = s => s <= 3 ? '#22a35a' : s <= 5 ? '#84b916' : s <= 8 ? '#d9a80b' : '#e0483f';
+const buckets = () => {
+  const b = {};
+  S.shots.forEach(s => (b[s.target] ??= []).push(s.actual));
+  return Object.keys(b).map(Number).sort((x,y)=>x-y).map(t => {
+    const v = b[t], errs = v.map(a=>a-t), m = errs.reduce((a,c)=>a+c,0)/errs.length;
+    return {t, n:v.length, hi:Math.max(...v), lo:Math.min(...v), avg:v.reduce((a,c)=>a+c,0)/v.length,
+      sd: v.length > 1 ? Math.round(Math.sqrt(errs.reduce((s,e)=>s+(e-m)**2,0)/errs.length)*10)/10 : 0};
+  });
+};
+const drawResults = () => {
+  const B = buckets();
+  $('resTitle').textContent = `Session complete · ${S.shots.length} shots`;
+  $('sAvg').textContent = avgMiss() + 'y';
+  const multi = B.filter(b => b.n > 1), pool = multi.length ? multi : B;
+  const sorted = [...pool].sort((a,b)=>a.sd-b.sd);
+  $('sBest').textContent = sorted.length ? sorted[0].t + 'y' : '-';
+  $('sWorst').textContent = sorted.length ? sorted[sorted.length-1].t + 'y' : '-';
+  $('all').innerHTML = S.shots.map(shotRow).join('');
+  drawChart();
+};
+const drawChart = () => {
+  const svg = $('chart'), B = buckets();
+  if (!B.length || S.phase !== 'results') return;
+  const W = svg.clientWidth || 340, H = 300, pl = 40, pr = 10, pt = 28, pb = 30;
+  const vals = B.flatMap(b => [b.hi, b.lo, b.t]);
+  const lo = Math.min(...vals) - 3, hi = Math.max(...vals) + 3;
+  const y = v => pt + (hi - v) / (hi - lo) * (H - pt - pb);
+  const step = (W - pl - pr) / B.length, ink = getComputedStyle(document.body).color;
+  let g = '';
+  for (let i = 0; i <= 4; i++) { const v = Math.round(lo + (hi - lo) * i / 4), yy = y(v);
+    g += `<line x1="${pl}" x2="${W-pr}" y1="${yy}" y2="${yy}" stroke="currentColor" stroke-opacity=".15" stroke-dasharray="3 3"/><text x="${pl-6}" y="${yy+4}" text-anchor="end" font-size="12" fill="currentColor" fill-opacity=".7">${v}</text>`; }
+  B.forEach((b, i) => {
+    const x = pl + step * (i + .5), c = sigmaColor(b.sd), w = Math.min(18, step * .35);
+    g += `<line x1="${x-w-4}" x2="${x+w+4}" y1="${y(b.t)}" y2="${y(b.t)}" stroke="#2f7fd1" stroke-width="2" stroke-dasharray="5 3"/>
+      <line x1="${x}" x2="${x}" y1="${y(b.hi)}" y2="${y(b.lo)}" stroke="${c}" stroke-width="3"/>
+      <line x1="${x-w/2}" x2="${x+w/2}" y1="${y(b.hi)}" y2="${y(b.hi)}" stroke="${c}" stroke-width="3"/>
+      <line x1="${x-w/2}" x2="${x+w/2}" y1="${y(b.lo)}" y2="${y(b.lo)}" stroke="${c}" stroke-width="3"/>
+      <circle cx="${x}" cy="${y(b.avg)}" r="5" fill="${c}" stroke="var(--card)" stroke-width="2"/>
+      ${step > 34 ? `<text x="${x}" y="${y(b.hi)-8}" text-anchor="middle" font-size="11" font-weight="700" fill="${c}">σ${b.sd}</text>` : ''}
+      <text x="${x}" y="${H-10}" text-anchor="middle" font-size="12" fill="currentColor">${b.t}</text>`;
+  });
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.style.color = ink;
+  svg.innerHTML = g;
+};
+const ro = new ResizeObserver(drawChart); ro.observe($('chart'));
+
+// ---------- hands-free listening (Safari / Chrome Web Speech) ----------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const setMic = () => {
+  const on = wantListen;
+  $('mic').classList.toggle('on', on && listening);
+  $('micTxt').textContent = !on ? 'Tap to start listening' : speaking ? 'Speaking…' : listening ? 'Listening… say the distance' : 'Starting mic…';
+};
+const handle = (text, final) => {
+  if (speaking || S.phase !== 'play') return;
+  $('heard').textContent = `Heard: “${text}”`;
+  const t = text.toLowerCase();
+  if (!final) { const n = parseNum(t); if (n && n <= 150) { S.entry = String(n); drawEntry(); } return; }
+  if (/\b(repeat|again|what)\b/.test(t)) { say(`Hit ${S.target} yards.`); return; }
+  if (/\b(undo|scratch|delete|wrong|go back)\b/.test(t)) { undo(); return; }
+  if (/\b(end|stop|finish|done) ?(the )?(session)?\b/.test(t) && !/\d|ty|teen/.test(t)) { finish(); return; }
+  const n = parseNum(t);
+  if (n != null && n > 0 && n <= 150) { S.entry = String(n); drawEntry(); record(); }
+};
+const makeRec = () => {
+  const r = new SR();
+  r.lang = 'en-US'; r.continuous = true; r.interimResults = true; r.maxAlternatives = 1;
+  r.onstart = () => { listening = true; setMic(); };
+  r.onresult = e => {
+    for (let i = e.resultIndex; i < e.results.length; i++) handle(e.results[i][0].transcript.trim(), e.results[i].isFinal);
+  };
+  r.onerror = e => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+      wantListen = false; $('heard').textContent = 'Microphone blocked. Allow it in Safari settings, or use the keypad.';
+    }
+  };
+  r.onend = () => { listening = false; setMic(); if (wantListen && !speaking) setTimeout(resumeListen, 200); };
+  return r;
+};
+const resumeListen = () => {
+  setMic();
+  if (!wantListen || speaking || listening || S.phase !== 'play') return;
+  try { rec = rec || makeRec(); rec.start(); } catch (e) {}
+};
+const pauseListen = () => { try { rec && listening && rec.abort(); } catch (e) {} };
+const startListen = () => { if (!SR) return; wantListen = true; resumeListen(); };
+const stopListen = () => { wantListen = false; pauseListen(); setMic(); };
+const micClick = () => { if (wantListen) stopListen(); else startListen(); };
+let lock = null;
+const wakeLock = async () => { try { lock = await navigator.wakeLock?.request('screen'); } catch (e) {} };
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.phase === 'play') { wakeLock(); resumeListen(); } });
+
+// ---------- wire up ----------
+$('pad').innerHTML = [1,2,3,4,5,6,7,8,9,'clear',0,'back'].map(k =>
+  `<button data-k="${k}" aria-label="${k==='back'?'Delete':k==='clear'?'Clear':k}">${k==='back'?'⌫':k==='clear'?'C':k}</button>`).join('');
+$('pad').addEventListener('click', e => { const b = e.target.closest('button'); if (b) press(String(b.dataset.k)); });
+$('start').addEventListener('click', start);
+$('rec').addEventListener('click', record);
+$('again').addEventListener('click', () => { S.phase = 'setup'; show(); persist(); });
+$('quit').addEventListener('click', finish);
+$('replay').addEventListener('click', () => say(`Hit ${S.target} yards.`));
+$('mic').addEventListener('click', micClick);
+$('balls').addEventListener('blur', () => { const n = parseInt($('balls').value, 10); if (!(n >= 10)) $('balls').value = 20; });
+addEventListener('keydown', e => {
+  if (S.phase !== 'play' || e.target.tagName === 'INPUT') return;
+  if (/^\d$/.test(e.key)) press(e.key);
+  else if (e.key === 'Backspace') press('back');
+  else if (e.key === 'Enter') record();
+});
+
+// ---------- restore ----------
+try { const saved = JSON.parse(localStorage.getItem('sgt-live') || 'null'); if (saved && saved.phase && Array.isArray(saved.shots)) S = saved; } catch (e) {}
+$('balls').value = S.total;
+if (SR) $('mic').hidden = false; else { $('handsRow').hidden = true; $('handsNote').textContent = 'This browser cannot listen for speech; use the keypad.'; }
+show();
+}
+</script>
+</body>
+</html>
